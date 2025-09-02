@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+
+set -e
+
+usage() {
+	cat <<EOF
+Usage: git psf [--no-author-check] [MAX_COMMITS_TO_OVERWRITE]
+
+    --no-author-check   skip validating that the latest remote commit is authored by you
+    MAX_COMMITS_TO_OVERWRITE
+                        how many remote commits may be overwritten (default: 1)
+EOF
+	exit 1
+}
+
+# Default: perform author check
+SKIP_AUTHOR_CHECK=0
+
+# Parse long-only options
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--no-author-check)
+		SKIP_AUTHOR_CHECK=1
+		shift
+		;;
+	--)
+		shift
+		break
+		;;
+	--*)
+		echo "Unknown option: $1"
+		usage
+		;;
+	*)
+		break
+		;;
+	esac
+done
+
+# At most one positional argument
+if [ "$#" -gt 1 ]; then
+	echo "Error: Too many arguments."
+	usage
+fi
+
+MAX_COMMITS_OVERWRITE=${1:-1}
+
+CURRENT_BRANCH=$(git symbolic-ref --short HEAD)
+REMOTE_REF="origin/$CURRENT_BRANCH"
+
+# 1. Identify the remote commit
+REMOTE_COMMIT=$(git rev-parse "$REMOTE_REF" 2>/dev/null) || {
+	echo "No local remote-tracking ref for $REMOTE_REF. Try 'git fetch' first."
+	exit 1
+}
+
+# 2. Count how many commits on remote are not in your local HEAD
+COMMITS_TO_OVERWRITE=$(git rev-list HEAD.."$REMOTE_REF" --count)
+
+# 3. Fail if it exceeds the allowed maximum
+if [ "$COMMITS_TO_OVERWRITE" -gt "$MAX_COMMITS_OVERWRITE" ]; then
+	echo "Refusing to overwrite $COMMITS_TO_OVERWRITE commits (max allowed is $MAX_COMMITS_OVERWRITE)."
+	exit 1
+fi
+
+# 4. (Optional) Confirm that the latest remote commit is authored by you
+if [ "$SKIP_AUTHOR_CHECK" -eq 0 ]; then
+	REMOTE_AUTHOR_EMAIL=$(git show -s --format='%ae' "$REMOTE_COMMIT")
+	MY_EMAIL=$(git config user.email)
+	if [ "$REMOTE_AUTHOR_EMAIL" != "$MY_EMAIL" ]; then
+		echo "Refusing to push: latest known remote commit was authored by '$REMOTE_AUTHOR_EMAIL', not you ($MY_EMAIL)."
+		exit 1
+	fi
+else
+	echo "Skipping author validation as requested."
+fi
+
+# 5. Force-push with a precise lease
+echo "Force-pushing with lease against $REMOTE_REF@$REMOTE_COMMIT..."
+git push origin HEAD:"$CURRENT_BRANCH" --force-with-lease="$CURRENT_BRANCH:$REMOTE_COMMIT"
+echo "Push completed."
